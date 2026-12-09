@@ -249,11 +249,16 @@
       <div class="card mb-4">
         <h3 class="mb-4">Download Employee DTR</h3>
         <div class="filters-grid">
-          <div class="form-group">
-            <label for="dtrExportEmployee">Employee</label>
-            <select id="dtrExportEmployee">
-              <option value="">Select an employee</option>
-            </select>
+          <div class="form-group dtr-export-employees">
+            <label>Employees</label>
+            <div class="dtr-employee-picker">
+              <div class="dtr-employee-picker__actions">
+                <label><input type="checkbox" id="dtrSelectAllEmployees" onchange="toggleAllDtrEmployees()" /> Select all</label>
+                <span id="dtrEmployeeSelectionCount">0 selected</span>
+              </div>
+              <div id="dtrExportEmployeeList" class="dtr-employee-list"></div>
+            </div>
+            <small class="form-hint">Choose one or more employees.</small>
           </div>
           <div class="form-group">
             <label for="dtrExportFrom">From</label>
@@ -265,7 +270,7 @@
           </div>
           <div class="form-group">
             <label>&nbsp;</label>
-            <button type="button" class="btn btn--primary btn--sm" onclick="exportEmployeeDTR()">Download DTR (Excel)</button>
+            <button type="button" class="btn btn--primary btn--sm" onclick="exportEmployeeDTR()">Download DTRs (Excel)</button>
           </div>
         </div>
       </div>

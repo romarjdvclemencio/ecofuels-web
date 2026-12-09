@@ -1434,30 +1434,54 @@ function closePhotoViewer() {
 }
 
 function populateDtrExportEmployees() {
-  const select = document.getElementById("dtrExportEmployee");
-  if (!select) return;
+  const list = document.getElementById("dtrExportEmployeeList");
+  if (!list) return;
 
-  const selectedUid = select.value;
-  const placeholder = document.createElement("option");
-  placeholder.value = "";
-  placeholder.textContent = "Select an employee";
-
+  const selectedUids = new Set(
+    Array.from(list.querySelectorAll("input:checked"), (input) => input.value)
+  );
   const options = _employees
     .slice()
     .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
     .map((employee) => {
-      const option = document.createElement("option");
-      option.value = employee.uid;
-      option.textContent = employee.departmentName
+      const label = document.createElement("label");
+      label.className = "dtr-employee-option";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.value = employee.uid;
+      checkbox.checked = selectedUids.has(employee.uid);
+      checkbox.addEventListener("change", updateDtrEmployeeSelection);
+      const name = document.createElement("span");
+      name.textContent = employee.departmentName
         ? `${employee.name || "Unnamed employee"} — ${employee.departmentName}`
         : employee.name || "Unnamed employee";
-      return option;
+      label.append(checkbox, name);
+      return label;
     });
 
-  select.replaceChildren(placeholder, ...options);
-  if (_employees.some((employee) => employee.uid === selectedUid)) {
-    select.value = selectedUid;
+  list.replaceChildren(...options);
+  updateDtrEmployeeSelection();
+}
+
+function toggleAllDtrEmployees() {
+  const selectAll = document.getElementById("dtrSelectAllEmployees");
+  document.querySelectorAll("#dtrExportEmployeeList input[type='checkbox']")
+    .forEach((checkbox) => { checkbox.checked = selectAll.checked; });
+  updateDtrEmployeeSelection();
+}
+
+function updateDtrEmployeeSelection() {
+  const checkboxes = Array.from(
+    document.querySelectorAll("#dtrExportEmployeeList input[type='checkbox']")
+  );
+  const selectedCount = checkboxes.filter((checkbox) => checkbox.checked).length;
+  const selectAll = document.getElementById("dtrSelectAllEmployees");
+  const count = document.getElementById("dtrEmployeeSelectionCount");
+  if (selectAll) {
+    selectAll.checked = checkboxes.length > 0 && selectedCount === checkboxes.length;
+    selectAll.indeterminate = selectedCount > 0 && selectedCount < checkboxes.length;
   }
+  if (count) count.textContent = `${selectedCount} selected`;
 }
 
 /* ================================================================== */

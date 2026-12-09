@@ -99,18 +99,42 @@ function _dtrNightDiffMilliseconds(start, end) {
   return total;
 }
 
-async function exportEmployeeDTR(employeeOverride, fromOverride, toOverride, recordsOverride) {
-  const employeeUid = document.getElementById("dtrExportEmployee")?.value;
+function _uniqueDtrSheetName(employeeName, usedNames) {
+  const cleaned = (employeeName || "Employee")
+    .replace(/[\[\]:*?/\\]/g, " ")
+    .replace(/^'+|'+$/g, "")
+    .trim()
+    .slice(0, 31) || "Employee";
+  let name = cleaned;
+  let suffix = 2;
+  while (usedNames.has(name.toLowerCase())) {
+    const ending = ` (${suffix++})`;
+    name = `${cleaned.slice(0, 31 - ending.length)}${ending}`;
+  }
+  usedNames.add(name.toLowerCase());
+  return name;
+}
+
+async function exportEmployeeDTR(
+  employeeOverride,
+  fromOverride,
+  toOverride,
+  recordsOverride,
+  workbookOverride,
+  sheetNameOverride
+) {
   const fromVal = fromOverride || document.getElementById("dtrExportFrom")?.value;
   const toVal = toOverride || document.getElementById("dtrExportTo")?.value;
-  const employee = employeeOverride || (
-    typeof _employees !== "undefined"
-      ? _employees.find((item) => item.uid === employeeUid)
-      : null
-  );
+  const selectedEmployees = employeeOverride
+    ? [employeeOverride]
+    : typeof _employees !== "undefined"
+    ? Array.from(document.querySelectorAll("#dtrExportEmployeeList input[type='checkbox']:checked"))
+      .map((checkbox) => _employees.find((item) => item.uid === checkbox.value))
+      .filter(Boolean)
+    : [];
 
-  if (!employee) {
-    showToast("Please select an employee.", "warning");
+  if (!selectedEmployees.length) {
+    showToast("Please select at least one employee.", "warning");
     return;
   }
   if (!fromVal || !toVal) {
@@ -126,14 +150,58 @@ async function exportEmployeeDTR(employeeOverride, fromOverride, toOverride, rec
     return;
   }
 
+  const button = document.querySelector("#section-attendance button[onclick='exportEmployeeDTR()']");
+  if (!employeeOverride) {
+    const [fromYear, fromMonth, fromDay] = fromVal.split("-").map(Number);
+    const [toYear, toMonth, toDay] = toVal.split("-").map(Number);
+    const fromDate = new Date(fromYear, fromMonth - 1, fromDay);
+    const toDate = new Date(toYear, toMonth - 1, toDay);
+    const fromLabel = `${fromDate.toLocaleDateString("en-US", { month: "short" })}${fromDay}`;
+    const toLabel = `${toDate.toLocaleDateString("en-US", { month: "short" })}${toDay}`;
+    const workbook = XLSX.utils.book_new();
+    const usedNames = new Set();
+    workbook.Props = {
+      Title: "Employee Daily Time Records",
+      Subject: `${_formatDtrDate(fromDate)} to ${_formatDtrDate(toDate)}`
+    };
+    if (button) button.disabled = true;
+    showToast("Preparing DTR download...", "info", 2000);
+
+    try {
+      for (const employee of selectedEmployees) {
+        await exportEmployeeDTR(
+          employee,
+          fromVal,
+          toVal,
+          undefined,
+          workbook,
+          _uniqueDtrSheetName(employee.name, usedNames)
+        );
+      }
+      XLSX.writeFile(
+        workbook,
+        `DTR_${selectedEmployees.length}_Employees_${fromLabel}_to_${toLabel}_${toYear}.xlsx`
+      );
+      showToast(`${selectedEmployees.length} DTR worksheet(s) downloaded.`, "success");
+    } catch (err) {
+      console.error("DTR export error:", err);
+      showToast(`Failed to download DTRs: ${err.message || "Unknown error."}`, "error");
+    } finally {
+      if (button) button.disabled = false;
+    }
+    return;
+  }
+
+  const employee = selectedEmployees[0];
   const [fromYear, fromMonth, fromDay] = fromVal.split("-").map(Number);
   const [toYear, toMonth, toDay] = toVal.split("-").map(Number);
   const fromDate = new Date(fromYear, fromMonth - 1, fromDay);
   const toDate = new Date(toYear, toMonth - 1, toDay);
   const endExclusive = new Date(toYear, toMonth - 1, toDay + 1);
-  const button = document.querySelector("#section-attendance button[onclick='exportEmployeeDTR()']");
-  if (button) button.disabled = true;
-  showToast("Preparing DTR download...", "info", 2000);
+  if (!workbookOverride) {
+    if (button) button.disabled = true;
+    showToast("Preparing DTR download...", "info", 2000);
+  }
 
   try {
     const attendanceRecords = recordsOverride || (await db.collection("attendance")
@@ -390,22 +458,28 @@ async function exportEmployeeDTR(employeeOverride, fromOverride, toOverride, rec
     }
     worksheet[XLSX.utils.encode_cell({ r: decimalRow, c: 6 })].z = "0.##";
 
-    const workbook = XLSX.utils.book_new();
-    workbook.Props = {
-      Title: "Daily Time Record",
-      Subject: `${employee.name || "Employee"} - ${_formatDtrDate(fromDate)} to ${_formatDtrDate(toDate)}`
-    };
-    XLSX.utils.book_append_sheet(workbook, worksheet, "DTR");
-    const safeName = (employee.name || "employee").replace(/[^\w-]+/g, "_");
-    const fromLabel = `${fromDate.toLocaleDateString("en-US", { month: "short" })}${fromDay}`;
-    const toLabel = `${toDate.toLocaleDateString("en-US", { month: "short" })}${toDay}`;
-    XLSX.writeFile(workbook, `DTR_${safeName}_${fromLabel}_${toLabel}_${toYear}.xlsx`);
-    showToast("DTR downloaded.", "success");
+    const workbook = workbookOverride || XLSX.utils.book_new();
+    if (!workbookOverride) {
+      workbook.Props = {
+        Title: "Daily Time Record",
+        Subject: `${employee.name || "Employee"} - ${_formatDtrDate(fromDate)} to ${_formatDtrDate(toDate)}`
+      };
+    }
+    XLSX.utils.book_append_sheet(workbook, worksheet, sheetNameOverride || "DTR");
+    if (!workbookOverride) {
+      const safeName = (employee.name || "employee").replace(/[^\w-]+/g, "_");
+      const fromLabel = `${fromDate.toLocaleDateString("en-US", { month: "short" })}${fromDay}`;
+      const toLabel = `${toDate.toLocaleDateString("en-US", { month: "short" })}${toDay}`;
+      XLSX.writeFile(workbook, `DTR_${safeName}_${fromLabel}_${toLabel}_${toYear}.xlsx`);
+      showToast("DTR downloaded.", "success");
+    }
+    return workbook;
   } catch (err) {
+    if (workbookOverride) throw err;
     console.error("DTR export error:", err);
     showToast(`Failed to download DTR: ${err.message || "Unknown error."}`, "error");
   } finally {
-    if (button) button.disabled = false;
+    if (!workbookOverride && button) button.disabled = false;
   }
 }
 
