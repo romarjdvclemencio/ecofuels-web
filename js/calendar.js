@@ -158,7 +158,7 @@ function _renderCalendar() {
 
     const holiday  = _calHolidays[dateKey];
     const custom   = _calDayData[dateKey];
-    const isClosed = custom?.status === "closed" || (dow === 0); // Sunday always closed
+    const isClosed = custom?.status === "closed";
     const isHalf   = custom?.status === "halfday";
     const isToday  = dateKey === todayKey;
 

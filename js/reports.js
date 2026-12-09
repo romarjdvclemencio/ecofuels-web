@@ -72,6 +72,343 @@ function exportAttendanceExcel() {
   showToast("Excel file downloaded.", "success");
 }
 
+function _formatDtrDate(date) {
+  return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+}
+
+function _dtrDurationValue(milliseconds) {
+  return Math.max(0, milliseconds) / 86400000;
+}
+
+function _dtrTimeValue(date) {
+  return (date.getHours() * 3600 + date.getMinutes() * 60 + date.getSeconds()) / 86400;
+}
+
+function _dtrNightDiffMilliseconds(start, end) {
+  let total = 0;
+  for (let date = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+    date <= end;
+    date.setDate(date.getDate() + 1)) {
+    const morningStart = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    const morningEnd = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 5);
+    const eveningStart = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 22);
+    const midnight = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1);
+    total += Math.max(0, Math.min(end, morningEnd) - Math.max(start, morningStart));
+    total += Math.max(0, Math.min(end, midnight) - Math.max(start, eveningStart));
+  }
+  return total;
+}
+
+async function exportEmployeeDTR(employeeOverride, fromOverride, toOverride, recordsOverride) {
+  const employeeUid = document.getElementById("dtrExportEmployee")?.value;
+  const fromVal = fromOverride || document.getElementById("dtrExportFrom")?.value;
+  const toVal = toOverride || document.getElementById("dtrExportTo")?.value;
+  const employee = employeeOverride || (
+    typeof _employees !== "undefined"
+      ? _employees.find((item) => item.uid === employeeUid)
+      : null
+  );
+
+  if (!employee) {
+    showToast("Please select an employee.", "warning");
+    return;
+  }
+  if (!fromVal || !toVal) {
+    showToast("Please select both From and To dates.", "warning");
+    return;
+  }
+  if (fromVal > toVal) {
+    showToast("From date must be before To date.", "warning");
+    return;
+  }
+  if (typeof XLSX === "undefined") {
+    showToast("Excel library not available. Check your connection.", "error");
+    return;
+  }
+
+  const [fromYear, fromMonth, fromDay] = fromVal.split("-").map(Number);
+  const [toYear, toMonth, toDay] = toVal.split("-").map(Number);
+  const fromDate = new Date(fromYear, fromMonth - 1, fromDay);
+  const toDate = new Date(toYear, toMonth - 1, toDay);
+  const endExclusive = new Date(toYear, toMonth - 1, toDay + 1);
+  const button = document.querySelector("#section-attendance button[onclick='exportEmployeeDTR()']");
+  if (button) button.disabled = true;
+  showToast("Preparing DTR download...", "info", 2000);
+
+  try {
+    const attendanceRecords = recordsOverride || (await db.collection("attendance")
+      .where("employeeId", "==", employee.uid)
+      .get()).docs.map((doc) => doc.data());
+    const recordsByDay = {};
+
+    attendanceRecords.forEach((record) => {
+      const timestamp = record.timestamp?.toDate();
+      if (!timestamp || timestamp < fromDate || timestamp >= endExclusive) return;
+      const key = toDateInput(timestamp);
+      if (!recordsByDay[key]) recordsByDay[key] = [];
+      recordsByDay[key].push(record);
+    });
+
+    const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const rows = [
+      ["DAILY TIME RECORD (DTR)", "", "", "", "", "", "", "Cut-off Period:", `${_formatDtrDate(fromDate)} - ${_formatDtrDate(toDate)}`],
+      ["Employee Name:", employee.name || "", "", "", "", "", "", "Work Schedule:", "Mon-Fri: 8:00 AM - 5:00 PM (1h Lunch) | Sat: 8:00 AM - 2:00 PM (Full Day)"],
+      ["Designation:", employee.departmentName || ""],
+      [],
+      [
+        "Date", "Day", "AM Check In", "AM Check Out", "PM Check In", "PM Check Out",
+        "Total Hours Worked", "Late", "Undertime", "Regular OT (125%)",
+        "Night Diff (10PM - 5AM)", "Total OT & ND", "Remarks"
+      ]
+    ];
+    const dayRows = [];
+    let totalRegularHours = 0;
+    let totalLateMs = 0;
+    let totalUndertimeMs = 0;
+    let totalRegularOtMs = 0;
+    let totalNightDiffMs = 0;
+    let totalDaysWorked = 0;
+
+    for (const date = new Date(fromDate); date <= toDate; date.setDate(date.getDate() + 1)) {
+      const dayRecords = (recordsByDay[toDateInput(date)] || []).sort((a, b) =>
+        a.timestamp.toDate() - b.timestamp.toDate()
+      );
+      const recordAt = (type, morning, last = false) => {
+        const matches = dayRecords.filter((record) => {
+          const timestamp = record.timestamp.toDate();
+          return record.type === type && (timestamp.getHours() < 12) === morning;
+        });
+        return matches.length ? matches[last ? matches.length - 1 : 0] : null;
+      };
+      const amIn = recordAt("check_in", true);
+      const amOut = recordAt("check_out", true, true);
+      const pmIn = recordAt("check_in", false);
+      const pmOut = recordAt("check_out", false, true);
+      const intervals = [];
+      let openCheckIn = null;
+      let hasUnpairedRecord = false;
+
+      dayRecords.forEach((record) => {
+        if (record.type === "check_in") {
+          if (openCheckIn) hasUnpairedRecord = true;
+          else openCheckIn = record;
+        } else if (record.type === "check_out") {
+          if (openCheckIn) {
+            intervals.push({ start: openCheckIn.timestamp.toDate(), end: record.timestamp.toDate() });
+            openCheckIn = null;
+          } else {
+            hasUnpairedRecord = true;
+          }
+        }
+      });
+      if (openCheckIn) hasUnpairedRecord = true;
+
+      const dayOfWeek = date.getDay();
+      const isSaturday = dayOfWeek === 6;
+      const isSunday = dayOfWeek === 0;
+      const shiftStart = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 8);
+      const shiftEnd = new Date(date.getFullYear(), date.getMonth(), date.getDate(), isSaturday ? 14 : 17);
+      const scheduledMs = shiftEnd - shiftStart - (isSaturday ? 0 : 3600000);
+      const complete = intervals.length > 0 && !hasUnpairedRecord;
+      let workedMs = 0;
+      let nightDiffMs = 0;
+
+      if (complete) {
+        intervals.forEach(({ start, end }) => {
+          if (end <= start) return;
+          workedMs += end - start;
+          nightDiffMs += _dtrNightDiffMilliseconds(start, end);
+          if (!isSaturday) {
+            const lunchStart = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 12);
+            const lunchEnd = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 13);
+            workedMs -= Math.max(0, Math.min(end, lunchEnd) - Math.max(start, lunchStart));
+          }
+        });
+      }
+
+      const regularHours = complete ? Math.round(Math.min(workedMs, scheduledMs) / 3600000) : 0;
+      const lateMs = complete && intervals[0].start > shiftStart ? intervals[0].start - shiftStart : 0;
+      const finalCheckout = intervals.length ? intervals[intervals.length - 1].end : null;
+      const undertimeMs = complete && finalCheckout < shiftEnd ? shiftEnd - finalCheckout : 0;
+      const regularOtMs = complete ? Math.max(0, workedMs - scheduledMs) : 0;
+      let remark = "Regular Shift";
+      if (isSunday) remark = "Rest Day";
+      else if (!dayRecords.length) remark = "Absent / No Log";
+      else if (!complete) remark = "Incomplete Log";
+      else if (isSaturday) remark = "Full Day (Sat 8AM-2PM)";
+
+      totalRegularHours += regularHours;
+      totalLateMs += lateMs;
+      totalUndertimeMs += undertimeMs;
+      totalRegularOtMs += regularOtMs;
+      totalNightDiffMs += nightDiffMs;
+      if (complete) totalDaysWorked++;
+
+      dayRows.push([
+        new Date(date.getFullYear(), date.getMonth(), date.getDate()),
+        dayNames[dayOfWeek],
+        amIn ? _dtrTimeValue(amIn.timestamp.toDate()) : "-",
+        amOut ? _dtrTimeValue(amOut.timestamp.toDate()) : "-",
+        pmIn ? _dtrTimeValue(pmIn.timestamp.toDate()) : "-",
+        pmOut ? _dtrTimeValue(pmOut.timestamp.toDate()) : "-",
+        regularHours,
+        _dtrDurationValue(lateMs),
+        _dtrDurationValue(undertimeMs),
+        _dtrDurationValue(regularOtMs),
+        _dtrDurationValue(nightDiffMs),
+        _dtrDurationValue(regularOtMs + nightDiffMs),
+        remark
+      ]);
+    }
+
+    rows.push(...dayRows);
+    rows.push([
+      "TOTAL", "", "", "", "", "", totalRegularHours,
+      _dtrDurationValue(totalLateMs),
+      _dtrDurationValue(totalUndertimeMs),
+      _dtrDurationValue(totalRegularOtMs),
+      _dtrDurationValue(totalNightDiffMs),
+      _dtrDurationValue(totalRegularOtMs + totalNightDiffMs),
+      ""
+    ]);
+    rows.push([
+      "DECIMAL HOURS EQUIVALENT (FOR PAYROLL)", "", "", "", "", "", totalRegularHours,
+      totalLateMs / 3600000,
+      totalUndertimeMs / 3600000,
+      totalRegularOtMs / 3600000,
+      totalNightDiffMs / 3600000,
+      (totalRegularOtMs + totalNightDiffMs) / 3600000,
+      ""
+    ]);
+    rows.push([]);
+    rows.push(["ATTENDANCE & PAYROLL SUMMARY"]);
+    rows.push(["Total Days Worked (Complete Logs)", "", "", totalDaysWorked, "", "I certify on my honor that the above is a true and correct report of the hours of work performed."]);
+    rows.push(["Total Regular Hours Worked (Whole Hrs)", "", "", totalRegularHours]);
+    rows.push(["Total Late Duration", "", "", _dtrDurationValue(totalLateMs)]);
+    rows.push(["Total Undertime Duration", "", "", _dtrDurationValue(totalUndertimeMs)]);
+    rows.push(["Total Regular OT (125%) Duration", "", "", _dtrDurationValue(totalRegularOtMs)]);
+    rows.push(["Payable Regular OT Hours (Decimal × 1.25)", "", "", (totalRegularOtMs / 3600000) * 1.25, "", "Employee Signature", "", "", "", "Verified By / Supervisor"]);
+    rows.push(["Total Night Diff (10PM - 5AM) Duration", "", "", _dtrDurationValue(totalNightDiffMs)]);
+    rows.push([]);
+    rows.push(["", "", "____________________________", "", "", "", "", "____________________________"]);
+
+    const worksheet = XLSX.utils.aoa_to_sheet(rows);
+    const totalRow = 5 + dayRows.length;
+    const decimalRow = totalRow + 1;
+    worksheet["!cols"] = [
+      { wch: 18 }, { wch: 7 }, { wch: 13 }, { wch: 13 }, { wch: 13 }, { wch: 13 },
+      { wch: 17 }, { wch: 12 }, { wch: 12 }, { wch: 16 }, { wch: 18 }, { wch: 15 }, { wch: 25 }
+    ];
+    worksheet["!rows"] = rows.map((_, index) => ({
+      hpt: index === 0 ? 24 : index === 4 ? 34 : index === 3 ? 8 : undefined
+    }));
+    worksheet["!merges"] = [
+      { s: { r: 0, c: 0 }, e: { r: 0, c: 6 } },
+      { s: { r: 0, c: 8 }, e: { r: 0, c: 12 } },
+      { s: { r: 1, c: 1 }, e: { r: 1, c: 6 } },
+      { s: { r: 1, c: 8 }, e: { r: 1, c: 12 } },
+      { s: { r: 2, c: 1 }, e: { r: 2, c: 6 } },
+      { s: { r: decimalRow, c: 0 }, e: { r: decimalRow, c: 5 } },
+      { s: { r: decimalRow + 2, c: 0 }, e: { r: decimalRow + 2, c: 12 } },
+      { s: { r: decimalRow + 3, c: 0 }, e: { r: decimalRow + 3, c: 2 } },
+      { s: { r: decimalRow + 3, c: 5 }, e: { r: decimalRow + 3, c: 12 } },
+      { s: { r: decimalRow + 4, c: 0 }, e: { r: decimalRow + 4, c: 2 } },
+      { s: { r: decimalRow + 5, c: 0 }, e: { r: decimalRow + 5, c: 2 } },
+      { s: { r: decimalRow + 6, c: 0 }, e: { r: decimalRow + 6, c: 2 } },
+      { s: { r: decimalRow + 7, c: 0 }, e: { r: decimalRow + 7, c: 2 } },
+      { s: { r: decimalRow + 8, c: 0 }, e: { r: decimalRow + 8, c: 2 } },
+      { s: { r: decimalRow + 9, c: 0 }, e: { r: decimalRow + 9, c: 2 } }
+    ];
+
+    const thinBorder = {
+      top: { style: "thin", color: { rgb: "D1D5DB" } },
+      bottom: { style: "thin", color: { rgb: "D1D5DB" } },
+      left: { style: "thin", color: { rgb: "D1D5DB" } },
+      right: { style: "thin", color: { rgb: "D1D5DB" } }
+    };
+    const styleRange = (rowStart, rowEnd, colStart, colEnd, style) => {
+      for (let row = rowStart; row <= rowEnd; row++) {
+        for (let col = colStart; col <= colEnd; col++) {
+          const cell = worksheet[XLSX.utils.encode_cell({ r: row, c: col })];
+          if (cell) cell.s = style;
+        }
+      }
+    };
+    styleRange(0, 0, 0, 12, {
+      font: { bold: true, color: { rgb: "FFFFFF" }, sz: 15 },
+      fill: { patternType: "solid", fgColor: { rgb: "166534" } },
+      alignment: { vertical: "center" }
+    });
+    styleRange(1, 2, 0, 0, { font: { bold: true } });
+    styleRange(1, 1, 7, 7, { font: { bold: true } });
+    styleRange(4, 4, 0, 12, {
+      font: { bold: true, color: { rgb: "FFFFFF" } },
+      fill: { patternType: "solid", fgColor: { rgb: "15803D" } },
+      alignment: { horizontal: "center", vertical: "center", wrapText: true },
+      border: thinBorder
+    });
+    styleRange(5, totalRow - 1, 0, 12, {
+      border: thinBorder,
+      alignment: { vertical: "center", horizontal: "center", wrapText: true }
+    });
+    styleRange(5, totalRow - 1, 12, 12, {
+      border: thinBorder,
+      alignment: { vertical: "center", horizontal: "left", wrapText: true }
+    });
+    styleRange(totalRow, totalRow, 0, 12, {
+      font: { bold: true },
+      fill: { patternType: "solid", fgColor: { rgb: "DCFCE7" } },
+      border: thinBorder
+    });
+    styleRange(decimalRow, decimalRow, 0, 12, {
+      font: { bold: true },
+      fill: { patternType: "solid", fgColor: { rgb: "FEF3C7" } },
+      border: thinBorder
+    });
+    styleRange(decimalRow + 2, decimalRow + 2, 0, 12, {
+      font: { bold: true, color: { rgb: "FFFFFF" } },
+      fill: { patternType: "solid", fgColor: { rgb: "15803D" } }
+    });
+    styleRange(decimalRow + 3, decimalRow + 9, 0, 12, { border: thinBorder });
+    styleRange(decimalRow + 3, decimalRow + 9, 0, 0, { font: { bold: true } });
+    styleRange(decimalRow + 3, decimalRow + 9, 3, 3, { alignment: { horizontal: "center" } });
+
+    for (let row = 5; row < totalRow; row++) {
+      worksheet[XLSX.utils.encode_cell({ r: row, c: 0 })].z = "yyyy-mm-dd";
+      for (let col = 2; col <= 5; col++) {
+        const cell = worksheet[XLSX.utils.encode_cell({ r: row, c: col })];
+        if (cell && typeof cell.v === "number") cell.z = "hh:mm:ss";
+      }
+      for (let col = 7; col <= 11; col++) {
+        const cell = worksheet[XLSX.utils.encode_cell({ r: row, c: col })];
+        if (cell) cell.z = "[h]:mm:ss";
+      }
+    }
+    for (let col = 7; col <= 11; col++) {
+      worksheet[XLSX.utils.encode_cell({ r: totalRow, c: col })].z = "[h]:mm:ss";
+      worksheet[XLSX.utils.encode_cell({ r: decimalRow, c: col })].z = "0.0000";
+    }
+    worksheet[XLSX.utils.encode_cell({ r: decimalRow, c: 6 })].z = "0.##";
+
+    const workbook = XLSX.utils.book_new();
+    workbook.Props = {
+      Title: "Daily Time Record",
+      Subject: `${employee.name || "Employee"} - ${_formatDtrDate(fromDate)} to ${_formatDtrDate(toDate)}`
+    };
+    XLSX.utils.book_append_sheet(workbook, worksheet, "DTR");
+    const safeName = (employee.name || "employee").replace(/[^\w-]+/g, "_");
+    const fromLabel = `${fromDate.toLocaleDateString("en-US", { month: "short" })}${fromDay}`;
+    const toLabel = `${toDate.toLocaleDateString("en-US", { month: "short" })}${toDay}`;
+    XLSX.writeFile(workbook, `DTR_${safeName}_${fromLabel}_${toLabel}_${toYear}.xlsx`);
+    showToast("DTR downloaded.", "success");
+  } catch (err) {
+    console.error("DTR export error:", err);
+    showToast(`Failed to download DTR: ${err.message || "Unknown error."}`, "error");
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* PDF export                                                          */
 /* ------------------------------------------------------------------ */

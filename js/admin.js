@@ -40,6 +40,10 @@ document.addEventListener("DOMContentLoaded", () => {
     const et = document.getElementById("exportTo");
     if (ef && !ef.value) ef.value = toDateInput(_firstOfMonth);
     if (et && !et.value) et.value = toDateInput(_lastOfMonth);
+    const dtrFrom = document.getElementById("dtrExportFrom");
+    const dtrTo = document.getElementById("dtrExportTo");
+    if (dtrFrom && !dtrFrom.value) dtrFrom.value = toDateInput(_firstOfMonth);
+    if (dtrTo && !dtrTo.value) dtrTo.value = toDateInput(_lastOfMonth);
   }, 500);
 
   // Auth guard
@@ -169,6 +173,7 @@ function startRealtimeListeners() {
   _unsubs.employees = db.collection("users").where("role", "==", "employee")
     .onSnapshot((snap) => {
       _employees = snap.docs.map((d) => ({ uid: d.id, ...d.data() }));
+      populateDtrExportEmployees();
       renderEmployees();
       renderDepartments();
     }, (err) => console.error("employees listener:", err));
@@ -1426,6 +1431,33 @@ function openPhotoViewer(url, name, time) {
 
 function closePhotoViewer() {
   _hideOverlay("photoViewerOverlay");
+}
+
+function populateDtrExportEmployees() {
+  const select = document.getElementById("dtrExportEmployee");
+  if (!select) return;
+
+  const selectedUid = select.value;
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = "Select an employee";
+
+  const options = _employees
+    .slice()
+    .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
+    .map((employee) => {
+      const option = document.createElement("option");
+      option.value = employee.uid;
+      option.textContent = employee.departmentName
+        ? `${employee.name || "Unnamed employee"} — ${employee.departmentName}`
+        : employee.name || "Unnamed employee";
+      return option;
+    });
+
+  select.replaceChildren(placeholder, ...options);
+  if (_employees.some((employee) => employee.uid === selectedUid)) {
+    select.value = selectedUid;
+  }
 }
 
 /* ================================================================== */

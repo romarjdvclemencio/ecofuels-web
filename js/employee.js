@@ -197,16 +197,8 @@ async function syncOfflineQueue() {
 async function _checkTodayWorkDay() {
   try {
     const todayKey = _fmt(new Date());
-    const dow      = new Date().getDay();
     const hint     = document.getElementById("faceHint");
     _todayWorkDay = null;
-
-    if (dow === 0) {
-      if (hint) { hint.textContent = "Today is Sunday — no attendance."; hint.style.color = "var(--danger)"; }
-      _todayWorkDay = { status: "closed", note: "Sunday" };
-      _renderTodayRecord();
-      return;
-    }
 
     const doc = await db.collection("workDays").doc(todayKey).get();
     if (!doc.exists) return;
@@ -563,91 +555,9 @@ function downloadDTRExcel() {
     return;
   }
 
-  const daysInMonth = new Date(_dtrYear, _dtrMonth + 1, 0).getDate();
-  const dayNames    = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
-  const noon        = 12 * 60;
-
-  // Group records by date
-  const byDay = {};
-  (_dtrRecords || []).forEach((r) => {
-    const t = r.timestamp?.toDate();
-    if (!t) return;
-    const key = _fmt(t);
-    if (!byDay[key]) byDay[key] = [];
-    byDay[key].push(r);
-  });
-
-  const rows = [];
-  let totalMins = 0;
-
-  for (let d = 1; d <= daysInMonth; d++) {
-    const date    = new Date(_dtrYear, _dtrMonth, d);
-    const dateKey = _fmt(date);
-    const dow     = date.getDay();
-    const records = (byDay[dateKey] || []).sort((a, b) =>
-      a.timestamp?.toDate() - b.timestamp?.toDate()
-    );
-
-    const toMin = (ts) => { const t = ts?.toDate?.(); return t ? t.getHours() * 60 + t.getMinutes() : null; };
-    const amRecs  = records.filter((r) => { const m = toMin(r.timestamp); return m !== null && m < noon; });
-    const pmRecs  = records.filter((r) => { const m = toMin(r.timestamp); return m !== null && m >= noon; });
-    const amIn    = amRecs.find((r) => r.type === "check_in")  || null;
-    const amOut   = [...amRecs].reverse().find((r) => r.type === "check_out") || null;
-    const pmIn    = pmRecs.find((r) => r.type === "check_in")  || null;
-    const pmOut   = [...pmRecs].reverse().find((r) => r.type === "check_out") || null;
-
-    const elapsed = (ci, co) => {
-      const s = ci?.timestamp?.toDate?.(); const e = co?.timestamp?.toDate?.();
-      return s && e ? Math.max(0, Math.floor((e - s) / 60000)) : 0;
-    };
-    const dayMins = elapsed(amIn, amOut) + elapsed(pmIn, pmOut);
-    totalMins += dayMins;
-
-    let status = dow === 0 ? "Rest Day" : dow === 6 ? "Saturday" :
-      records.length === 0 ? "Absent" :
-      (amIn || pmIn) ? ((!amOut && !pmOut) ? "No Out" : "Present") : "Absent";
-
-    rows.push({
-      "Date":               date.toLocaleDateString("en-PH", { year: "numeric", month: "short", day: "numeric" }),
-      "Day":                dayNames[dow],
-      "AM Check In":        amIn  ? formatTime(amIn.timestamp)  : "—",
-      "AM Check Out":       amOut ? formatTime(amOut.timestamp) : "—",
-      "PM Check In":        pmIn  ? formatTime(pmIn.timestamp)  : "—",
-      "PM Check Out":       pmOut ? formatTime(pmOut.timestamp) : "—",
-      "Total Hours":        dayMins ? `${Math.floor(dayMins/60)}h ${dayMins%60}m` : "—",
-      "Status":             status
-    });
-  }
-
-  // Summary row
-  rows.push({
-    "Date": "", "Day": "", "AM Check In": "", "AM Check Out": "",
-    "PM Check In": "", "PM Check Out": "",
-    "Total Hours": `${Math.floor(totalMins/60)}h ${totalMins%60}m`,
-    "Status": "TOTAL"
-  });
-
-  const monthStr = new Date(_dtrYear, _dtrMonth, 1)
-    .toLocaleDateString("en-PH", { month: "long", year: "numeric" });
-
-  const ws = XLSX.utils.json_to_sheet(rows);
-  ws["!cols"] = [
-    { wch: 18 }, { wch: 6 }, { wch: 14 }, { wch: 14 },
-    { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 16 }
-  ];
-
-  // Add header info above the table
-  XLSX.utils.sheet_add_aoa(ws, [
-    ["DAILY TIME RECORD"],
-    [`Employee: ${_user?.name || ""}`, "", `Department: ${_user?.departmentName || ""}`],
-    [`Period: ${monthStr}`],
-    []
-  ], { origin: "A1" });
-
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, "DTR");
-  XLSX.writeFile(wb, `DTR_${_user?.name?.replace(/\s+/g,"_") || "employee"}_${_dtrYear}-${String(_dtrMonth+1).padStart(2,"0")}.xlsx`);
-  showToast("DTR downloaded.", "success");
+  const from = new Date(_dtrYear, _dtrMonth, 1);
+  const to = new Date(_dtrYear, _dtrMonth + 1, 0);
+  exportEmployeeDTR(_user, _fmt(from), _fmt(to), _dtrRecords);
 }
 
 function toggleDtrRange() {
@@ -689,16 +599,6 @@ function downloadDTRRange() {
     return;
   }
 
-  // Filter all attendance records to this range
-  const allRecords = (_dtrRecords.length
-    ? _dtrRecords
-    : []).concat(
-    // Also pull from history data if available
-    (window._empHistoryData || [])
-  );
-
-  // Build a unique set across the full range by fetching from Firestore snapshot
-  // We use the already-loaded history data + re-query if needed
   _downloadRangeExcel(fromDate, toDate);
 }
 
@@ -709,89 +609,19 @@ async function _downloadRangeExcel(fromDate, toDate) {
     const snap = await db.collection("attendance")
       .where("employeeId", "==", _user.uid)
       .get();
-
-    const allRecords = snap.docs
-      .map((d) => d.data())
-      .filter((r) => {
-        const t = r.timestamp?.toDate();
-        return t && t >= fromDate && t <= new Date(toDate.getFullYear(), toDate.getMonth(), toDate.getDate(), 23, 59, 59);
-      });
-
-    // Build day-by-day rows
-    const rows      = [];
-    const dayNames  = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
-    const noon      = 12 * 60;
-    let totalMins   = 0;
-
-    // Iterate each calendar day in range
-    const cur = new Date(fromDate);
-    while (cur <= toDate) {
-      const dateKey = _fmt(cur);
-      const dow     = cur.getDay();
-
-      const dayRecs = allRecords
-        .filter((r) => _fmt(r.timestamp?.toDate()) === dateKey)
-        .sort((a, b) => a.timestamp?.toDate() - b.timestamp?.toDate());
-
-      const toMin = (ts) => { const t = ts?.toDate?.(); return t ? t.getHours() * 60 + t.getMinutes() : null; };
-      const amRecs  = dayRecs.filter((r) => { const m = toMin(r.timestamp); return m !== null && m < noon; });
-      const pmRecs  = dayRecs.filter((r) => { const m = toMin(r.timestamp); return m !== null && m >= noon; });
-      const amIn    = amRecs.find((r) => r.type === "check_in")  || null;
-      const amOut   = [...amRecs].reverse().find((r) => r.type === "check_out") || null;
-      const pmIn    = pmRecs.find((r) => r.type === "check_in")  || null;
-      const pmOut   = [...pmRecs].reverse().find((r) => r.type === "check_out") || null;
-
-      const elapsed = (ci, co) => {
-        const s = ci?.timestamp?.toDate?.(); const e = co?.timestamp?.toDate?.();
-        return s && e ? Math.max(0, Math.floor((e - s) / 60000)) : 0;
-      };
-      const dayMins = elapsed(amIn, amOut) + elapsed(pmIn, pmOut);
-      totalMins += dayMins;
-
-      const status = dow === 0 ? "Rest Day" : dow === 6 ? "Saturday" :
-        dayRecs.length === 0 ? "Absent" :
-        (amIn || pmIn) ? ((!amOut && !pmOut) ? "No Out" : "Present") : "Absent";
-
-      rows.push({
-        "Date":         cur.toLocaleDateString("en-PH", { year: "numeric", month: "short", day: "numeric" }),
-        "Day":          dayNames[dow],
-        "AM Check In":  amIn  ? formatTime(amIn.timestamp)  : "—",
-        "AM Check Out": amOut ? formatTime(amOut.timestamp) : "—",
-        "PM Check In":  pmIn  ? formatTime(pmIn.timestamp)  : "—",
-        "PM Check Out": pmOut ? formatTime(pmOut.timestamp) : "—",
-        "Total Hours":  dayMins ? `${Math.floor(dayMins/60)}h ${dayMins%60}m` : "—",
-        "Status":       status
-      });
-
-      cur.setDate(cur.getDate() + 1);
-    }
-
-    rows.push({
-      "Date": "", "Day": "", "AM Check In": "", "AM Check Out": "",
-      "PM Check In": "", "PM Check Out": "",
-      "Total Hours": `${Math.floor(totalMins/60)}h ${totalMins%60}m`,
-      "Status": "TOTAL"
+    const records = snap.docs.map((doc) => doc.data()).filter((record) => {
+      const timestamp = record.timestamp?.toDate();
+      return timestamp && timestamp >= fromDate &&
+        timestamp < new Date(toDate.getFullYear(), toDate.getMonth(), toDate.getDate() + 1);
     });
-
-    const rangeStr = `${_fmt(fromDate)}_to_${_fmt(toDate)}`;
-    const ws = XLSX.utils.json_to_sheet(rows);
-    ws["!cols"] = [{ wch: 18 },{ wch: 6 },{ wch: 14 },{ wch: 14 },{ wch: 14 },{ wch: 14 },{ wch: 14 },{ wch: 16 }];
-
-    XLSX.utils.sheet_add_aoa(ws, [
-      ["DAILY TIME RECORD"],
-      [`Employee: ${_user?.name || ""}`, "", `Department: ${_user?.departmentName || ""}`],
-      [`Period: ${fromDate.toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" })} — ${toDate.toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" })}`],
-      []
-    ], { origin: "A1" });
-
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "DTR");
-    XLSX.writeFile(wb, `DTR_${_user?.name?.replace(/\s+/g,"_") || "employee"}_${rangeStr}.xlsx`);
-    showToast("DTR downloaded.", "success");
+    await exportEmployeeDTR(_user, _fmt(fromDate), _fmt(toDate), records);
   } catch (err) {
-    showToast("Failed to download: " + err.message, "error");
+    console.error("DTR range download error:", err);
+    showToast(`Failed to download: ${err.message || "Unknown error."}`, "error");
   }
 }
+
+function _renderStatusCard() {
   const card = document.getElementById("statusCard");
   const label = document.getElementById("statusLabel");
   const detail = document.getElementById("statusDetail");
@@ -869,14 +699,6 @@ async function _processAttendance(type) {
   try {
     // 0. Check if today is restricted (skip if offline — use cached Firestore data)
     const todayKey = _fmt(new Date());
-    const dow      = new Date().getDay();
-
-    if (dow === 0) {
-      hideLoading(btn);
-      _startFaceDetectionLoop(document.getElementById("camera"));
-      showToast("Today is Sunday — attendance is not allowed.", "error");
-      return;
-    }
 
     if (isOnline) {
       try {
