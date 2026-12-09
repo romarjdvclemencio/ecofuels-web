@@ -416,6 +416,9 @@ async function loadDTRMonth() {
   const [y, m] = picker.value.split("-").map(Number);
   _dtrYear  = y;
   _dtrMonth = m - 1; // 0-indexed
+  if (!document.getElementById("dtrFrom").value || !document.getElementById("dtrTo").value) {
+    setDTRRangeToMonth();
+  }
 
   const monthName = new Date(y, _dtrMonth, 1).toLocaleDateString("en-PH", { month: "long", year: "numeric" });
   if (label) label.textContent = `${_user?.name || ""} — ${monthName}`;
@@ -560,19 +563,12 @@ function downloadDTRExcel() {
   exportEmployeeDTR(_user, _fmt(from), _fmt(to), _dtrRecords);
 }
 
-function toggleDtrRange() {
-  const row = document.getElementById("dtrRangeRow");
-  if (!row) return;
-  const showing = row.style.display !== "none";
-  row.style.display = showing ? "none" : "flex";
-
-  if (!showing) {
-    // Pre-fill with start and end of currently viewed month
-    const start = new Date(_dtrYear, _dtrMonth, 1);
-    const end   = new Date(_dtrYear, _dtrMonth + 1, 0);
-    document.getElementById("dtrFrom").value = _fmt(start);
-    document.getElementById("dtrTo").value   = _fmt(end);
-  }
+function setDTRRangeToMonth() {
+  const picker = document.getElementById("dtrMonthPicker");
+  if (!picker?.value) return;
+  const [year, month] = picker.value.split("-").map(Number);
+  document.getElementById("dtrFrom").value = _fmt(new Date(year, month - 1, 1));
+  document.getElementById("dtrTo").value = _fmt(new Date(year, month, 0));
 }
 
 function downloadDTRRange() {
