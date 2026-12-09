@@ -394,10 +394,31 @@ async function loadDTRMonth() {
   const body   = document.getElementById("dtrBody");
   if (!body) return;
 
-  // Default to current month if picker not changed
-  const now = new Date();
+  // On first load — default to the month of the most recent attendance record
   if (!picker.value) {
-    picker.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    try {
+      const snap = await db.collection("attendance")
+        .where("employeeId", "==", _user.uid)
+        .get();
+
+      if (!snap.empty) {
+        // Find the most recent timestamp
+        let latest = null;
+        snap.docs.forEach((d) => {
+          const t = d.data().timestamp?.toDate();
+          if (t && (!latest || t > latest)) latest = t;
+        });
+        if (latest) {
+          picker.value = `${latest.getFullYear()}-${String(latest.getMonth() + 1).padStart(2, "0")}`;
+        }
+      }
+    } catch (_) {}
+
+    // Still no value — fall back to current month
+    if (!picker.value) {
+      const now = new Date();
+      picker.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    }
   }
 
   const [y, m] = picker.value.split("-").map(Number);
