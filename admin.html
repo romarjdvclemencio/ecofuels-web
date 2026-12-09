@@ -237,7 +237,11 @@
     <section id="section-attendance" class="section">
       <div class="section__header">
         <h2>Attendance Records</h2>
-        <div class="flex gap-2">
+        <div class="flex gap-2" style="flex-wrap:wrap;align-items:center;">
+          <!-- Download range picker -->
+          <input type="date" id="exportFrom" style="padding:6px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:.82rem;" title="Export from date" />
+          <span class="text-sm text-light">to</span>
+          <input type="date" id="exportTo" style="padding:6px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:.82rem;" title="Export to date" />
           <button class="btn btn--secondary btn--sm" onclick="exportAttendanceExcel()">Export Excel</button>
           <button class="btn btn--secondary btn--sm" onclick="exportAttendancePDF()">Export PDF</button>
         </div>

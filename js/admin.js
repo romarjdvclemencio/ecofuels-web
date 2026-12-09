@@ -28,8 +28,19 @@ document.addEventListener("DOMContentLoaded", () => {
       weekday: "long", year: "numeric", month: "long", day: "numeric"
     });
 
-  // Default preset = today
+  // Default attendance filter = today
   applyPreset("today");
+
+  // Default export range = current month
+  const _now = new Date();
+  const _firstOfMonth = new Date(_now.getFullYear(), _now.getMonth(), 1);
+  const _lastOfMonth  = new Date(_now.getFullYear(), _now.getMonth() + 1, 0);
+  setTimeout(() => {
+    const ef = document.getElementById("exportFrom");
+    const et = document.getElementById("exportTo");
+    if (ef && !ef.value) ef.value = toDateInput(_firstOfMonth);
+    if (et && !et.value) et.value = toDateInput(_lastOfMonth);
+  }, 500);
 
   // Auth guard
   auth.onAuthStateChanged(async (user) => {

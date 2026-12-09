@@ -1,16 +1,52 @@
 /**
  * Report export utilities (Excel + PDF).
  * Reads from window._attendanceData set by admin.js.
+ * Optionally filtered by exportFrom / exportTo date pickers.
  */
+
+function _getExportData() {
+  let data = window._attendanceData || [];
+
+  const fromVal = document.getElementById("exportFrom")?.value;
+  const toVal   = document.getElementById("exportTo")?.value;
+
+  if (fromVal) {
+    const [fy, fm, fd] = fromVal.split("-").map(Number);
+    const from = new Date(fy, fm - 1, fd, 0, 0, 0);
+    data = data.filter((r) => {
+      const t = r.timestamp?.toDate ? r.timestamp.toDate() : new Date(r.timestamp);
+      return t >= from;
+    });
+  }
+  if (toVal) {
+    const [ty, tm, td] = toVal.split("-").map(Number);
+    const to = new Date(ty, tm - 1, td, 23, 59, 59);
+    data = data.filter((r) => {
+      const t = r.timestamp?.toDate ? r.timestamp.toDate() : new Date(r.timestamp);
+      return t <= to;
+    });
+  }
+
+  return data;
+}
+
+function _getRangeLabel() {
+  const fromVal = document.getElementById("exportFrom")?.value;
+  const toVal   = document.getElementById("exportTo")?.value;
+  if (fromVal && toVal) return `${fromVal} to ${toVal}`;
+  if (fromVal) return `From ${fromVal}`;
+  if (toVal)   return `Up to ${toVal}`;
+  return "All records";
+}
 
 /* ------------------------------------------------------------------ */
 /* Excel export                                                        */
 /* ------------------------------------------------------------------ */
 
 function exportAttendanceExcel() {
-  const data = window._attendanceData || [];
+  const data = _getExportData();
   if (!data.length) {
-    showToast("No attendance records to export.", "warning");
+    showToast("No attendance records to export for the selected range.", "warning");
     return;
   }
 
@@ -27,7 +63,7 @@ function exportAttendanceExcel() {
   const ws = XLSX.utils.json_to_sheet(rows);
   ws["!cols"] = [
     { wch: 24 }, { wch: 20 }, { wch: 12 }, { wch: 14 },
-    { wch: 12 }, { wch: 14 }, { wch: 14 }, { wch: 40 }
+    { wch: 12 }, { wch: 30 }, { wch: 40 }
   ];
 
   const wb = XLSX.utils.book_new();
@@ -41,9 +77,9 @@ function exportAttendanceExcel() {
 /* ------------------------------------------------------------------ */
 
 function exportAttendancePDF() {
-  const data = window._attendanceData || [];
+  const data = _getExportData();
   if (!data.length) {
-    showToast("No attendance records to export.", "warning");
+    showToast("No attendance records to export for the selected range.", "warning");
     return;
   }
 
@@ -54,10 +90,11 @@ function exportAttendancePDF() {
   doc.text("Attendance Report", 40, 40);
   doc.setFontSize(10);
   doc.text(`Generated: ${formatDateTime(new Date())}`, 40, 56);
+  doc.text(`Range: ${_getRangeLabel()}`, 40, 70);
 
   const checkIns  = data.filter((r) => r.type === "check_in").length;
   const checkOuts = data.filter((r) => r.type === "check_out").length;
-  doc.text(`Total: ${data.length}  |  Check-ins: ${checkIns}  |  Check-outs: ${checkOuts}`, 40, 70);
+  doc.text(`Total: ${data.length}  |  Check-ins: ${checkIns}  |  Check-outs: ${checkOuts}`, 40, 84);
 
   const head = [["Employee", "Department", "Type", "Date", "Time", "Location", "Maps Link"]];
   const body = data.map((r) => [
@@ -73,7 +110,7 @@ function exportAttendancePDF() {
   doc.autoTable({
     head,
     body,
-    startY: 84,
+    startY: 98,
     styles: { fontSize: 8, cellPadding: 4 },
     headStyles: { fillColor: [22, 163, 74], textColor: 255 },
     alternateRowStyles: { fillColor: [240, 253, 244] },

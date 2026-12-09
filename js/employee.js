@@ -650,7 +650,148 @@ function downloadDTRExcel() {
   showToast("DTR downloaded.", "success");
 }
 
-function _renderStatus() {
+function toggleDtrRange() {
+  const row = document.getElementById("dtrRangeRow");
+  if (!row) return;
+  const showing = row.style.display !== "none";
+  row.style.display = showing ? "none" : "flex";
+
+  if (!showing) {
+    // Pre-fill with start and end of currently viewed month
+    const start = new Date(_dtrYear, _dtrMonth, 1);
+    const end   = new Date(_dtrYear, _dtrMonth + 1, 0);
+    document.getElementById("dtrFrom").value = _fmt(start);
+    document.getElementById("dtrTo").value   = _fmt(end);
+  }
+}
+
+function downloadDTRRange() {
+  const fromVal = document.getElementById("dtrFrom").value;
+  const toVal   = document.getElementById("dtrTo").value;
+
+  if (!fromVal || !toVal) {
+    showToast("Please select both From and To dates.", "warning");
+    return;
+  }
+
+  const [fy, fm, fd] = fromVal.split("-").map(Number);
+  const [ty, tm, td] = toVal.split("-").map(Number);
+  const fromDate = new Date(fy, fm - 1, fd);
+  const toDate   = new Date(ty, tm - 1, td);
+
+  if (fromDate > toDate) {
+    showToast("From date must be before To date.", "warning");
+    return;
+  }
+
+  if (typeof XLSX === "undefined") {
+    showToast("Excel library not available. Check your connection.", "error");
+    return;
+  }
+
+  // Filter all attendance records to this range
+  const allRecords = (_dtrRecords.length
+    ? _dtrRecords
+    : []).concat(
+    // Also pull from history data if available
+    (window._empHistoryData || [])
+  );
+
+  // Build a unique set across the full range by fetching from Firestore snapshot
+  // We use the already-loaded history data + re-query if needed
+  _downloadRangeExcel(fromDate, toDate);
+}
+
+async function _downloadRangeExcel(fromDate, toDate) {
+  showToast("Preparing download...", "info", 2000);
+
+  try {
+    const snap = await db.collection("attendance")
+      .where("employeeId", "==", _user.uid)
+      .get();
+
+    const allRecords = snap.docs
+      .map((d) => d.data())
+      .filter((r) => {
+        const t = r.timestamp?.toDate();
+        return t && t >= fromDate && t <= new Date(toDate.getFullYear(), toDate.getMonth(), toDate.getDate(), 23, 59, 59);
+      });
+
+    // Build day-by-day rows
+    const rows      = [];
+    const dayNames  = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+    const noon      = 12 * 60;
+    let totalMins   = 0;
+
+    // Iterate each calendar day in range
+    const cur = new Date(fromDate);
+    while (cur <= toDate) {
+      const dateKey = _fmt(cur);
+      const dow     = cur.getDay();
+
+      const dayRecs = allRecords
+        .filter((r) => _fmt(r.timestamp?.toDate()) === dateKey)
+        .sort((a, b) => a.timestamp?.toDate() - b.timestamp?.toDate());
+
+      const toMin = (ts) => { const t = ts?.toDate?.(); return t ? t.getHours() * 60 + t.getMinutes() : null; };
+      const amRecs  = dayRecs.filter((r) => { const m = toMin(r.timestamp); return m !== null && m < noon; });
+      const pmRecs  = dayRecs.filter((r) => { const m = toMin(r.timestamp); return m !== null && m >= noon; });
+      const amIn    = amRecs.find((r) => r.type === "check_in")  || null;
+      const amOut   = [...amRecs].reverse().find((r) => r.type === "check_out") || null;
+      const pmIn    = pmRecs.find((r) => r.type === "check_in")  || null;
+      const pmOut   = [...pmRecs].reverse().find((r) => r.type === "check_out") || null;
+
+      const elapsed = (ci, co) => {
+        const s = ci?.timestamp?.toDate?.(); const e = co?.timestamp?.toDate?.();
+        return s && e ? Math.max(0, Math.floor((e - s) / 60000)) : 0;
+      };
+      const dayMins = elapsed(amIn, amOut) + elapsed(pmIn, pmOut);
+      totalMins += dayMins;
+
+      const status = dow === 0 ? "Rest Day" : dow === 6 ? "Saturday" :
+        dayRecs.length === 0 ? "Absent" :
+        (amIn || pmIn) ? ((!amOut && !pmOut) ? "No Out" : "Present") : "Absent";
+
+      rows.push({
+        "Date":         cur.toLocaleDateString("en-PH", { year: "numeric", month: "short", day: "numeric" }),
+        "Day":          dayNames[dow],
+        "AM Check In":  amIn  ? formatTime(amIn.timestamp)  : "—",
+        "AM Check Out": amOut ? formatTime(amOut.timestamp) : "—",
+        "PM Check In":  pmIn  ? formatTime(pmIn.timestamp)  : "—",
+        "PM Check Out": pmOut ? formatTime(pmOut.timestamp) : "—",
+        "Total Hours":  dayMins ? `${Math.floor(dayMins/60)}h ${dayMins%60}m` : "—",
+        "Status":       status
+      });
+
+      cur.setDate(cur.getDate() + 1);
+    }
+
+    rows.push({
+      "Date": "", "Day": "", "AM Check In": "", "AM Check Out": "",
+      "PM Check In": "", "PM Check Out": "",
+      "Total Hours": `${Math.floor(totalMins/60)}h ${totalMins%60}m`,
+      "Status": "TOTAL"
+    });
+
+    const rangeStr = `${_fmt(fromDate)}_to_${_fmt(toDate)}`;
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws["!cols"] = [{ wch: 18 },{ wch: 6 },{ wch: 14 },{ wch: 14 },{ wch: 14 },{ wch: 14 },{ wch: 14 },{ wch: 16 }];
+
+    XLSX.utils.sheet_add_aoa(ws, [
+      ["DAILY TIME RECORD"],
+      [`Employee: ${_user?.name || ""}`, "", `Department: ${_user?.departmentName || ""}`],
+      [`Period: ${fromDate.toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" })} — ${toDate.toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" })}`],
+      []
+    ], { origin: "A1" });
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "DTR");
+    XLSX.writeFile(wb, `DTR_${_user?.name?.replace(/\s+/g,"_") || "employee"}_${rangeStr}.xlsx`);
+    showToast("DTR downloaded.", "success");
+  } catch (err) {
+    showToast("Failed to download: " + err.message, "error");
+  }
+}
   const card = document.getElementById("statusCard");
   const label = document.getElementById("statusLabel");
   const detail = document.getElementById("statusDetail");

@@ -101,12 +101,21 @@
         <div class="card emp-daily-record">
           <div class="emp-daily-record__heading">
             <h3>Daily Time Record</h3>
-            <div class="flex gap-2 items-center">
+            <div class="flex gap-2 items-center" style="flex-wrap:wrap;">
               <input type="month" id="dtrMonthPicker" onchange="loadDTRMonth()" />
-              <button type="button" class="btn btn--secondary btn--sm" onclick="downloadDTRExcel()">
-                Download Excel
+              <button type="button" class="btn btn--secondary btn--sm" onclick="toggleDtrRange()">
+                Download Range
               </button>
             </div>
+          </div>
+          <!-- Date range download row (hidden by default) -->
+          <div id="dtrRangeRow" style="display:none;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;padding:12px;background:var(--bg);border-radius:var(--radius-sm);">
+            <label style="font-size:.82rem;font-weight:600;">From</label>
+            <input type="date" id="dtrFrom" style="padding:6px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:.85rem;" />
+            <label style="font-size:.82rem;font-weight:600;">To</label>
+            <input type="date" id="dtrTo" style="padding:6px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:.85rem;" />
+            <button type="button" class="btn btn--primary btn--sm" onclick="downloadDTRRange()">Download Excel</button>
+            <button type="button" class="btn btn--secondary btn--sm" onclick="downloadDTRExcel()">Download This Month</button>
           </div>
           <p class="text-sm text-light mb-4" id="dtrMonthLabel">—</p>
           <div class="table-wrap">
